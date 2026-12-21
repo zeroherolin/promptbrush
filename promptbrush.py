@@ -34,12 +34,13 @@ from pathlib import Path
 
 import requests
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "MODELS", "DEFAULT_MODEL", "DEFAULT_SIZE", "LENIENT_MODERATION_MODEL",
     "ModelInfo", "Generation",
     "ImageAPIError", "create_image", "check_images", "check_size", "fit_size",
+    "size_request", "ASPECT_RATIOS",
     "detect_image_ext", "png_dimensions", "log_sink",
 ]
 
@@ -63,7 +64,7 @@ MAX_IMAGES = 10
 class ModelInfo:
     """Measured model behavior. It depends on the provider; treat it as a guide."""
     seconds: str   # time per image
-    size: str      # "exact" (renders -s) | "aspect" (ratio only) | "fixed" (1024x1024)
+    size: str      # "exact" (renders -s) | "aspect" (aspect_ratio + 1K/2K/4K) | "fixed"
     aligned: bool  # edits keep the original framing (same ratio, no shift), so the
                    # result can be compared pixel by pixel or pasted back
     mask: bool     # edits respect the mask: nothing outside its transparent area changes
@@ -72,43 +73,54 @@ class ModelInfo:
 
 
 # Mainstream image models verified on one OpenAI-compatible relay service
-# (2026-10; select with -m, all support -i editing). Edit behavior comes from
+# (2026-12; select with -m, all support -i editing). Edit behavior comes from
 # the same local replacement on one 1536x1024 photo:
-#   - only gpt-image-2-vip respects the mask, and it clips hard to it, cutting
-#     off any part of the new object that extends past the mask; the other
-#     models give the same result with or without a mask, with slight color
-#     shifts and detail changes outside the selection;
-#   - the gemini models always output 1024x1024 and reframe the shot, so the
-#     result can't be compared with the original pixel by pixel;
+#   - none of these models respects the mask: the result is essentially the
+#     same with or without one, with slight color shifts and detail changes
+#     outside the selection;
+#   - the gemini models ignore -s, but take `aspect_ratio` (any of ASPECT_RATIOS)
+#     and `image_size` (1K/2K/4K) instead; with the original's aspect ratio an
+#     edit keeps its framing, so its result aligns with the original;
+#   - the gpt-image-2* models render -s exactly, from 16x16 to 8192x8192
+#     (16384x1024 was also rendered), and edits keep the original framing;
 #   - every model can locate the region to change from "original + annotated
 #     copy", and none of them draws the annotations into the result;
 #   - gpt-image-2 occasionally returns two images for a multi-image edit (one
 #     was requested); both are saved;
 #   - with the image edited, an annotated copy and 8 references (10 images), the
-#     gpt-image-2* and gemini models used the reference the prompt named; with
-#     more than 4, gpt-image-1.5 and jimeng-4.5 took the wrong one, and with 10
-#     gpt-image-1.5 ignored the image edited; jimeng-4.5 turns down more than 6.
+#     gpt-image-2* and gemini models used the reference the prompt named.
+# Not measured on this relay (they answer 403 upstream_error, 402 or 500):
+# gpt-image-1, gpt-image-1.5, gemini-2.5-flash-image,
+# gemini-2.5-flash-image-hd, gemini-2.5-flash-image-preview,
+# gemini-3.1-flash-lite-image.
 MODELS: dict[str, ModelInfo] = {
-    "gpt-image-2.5-sunburst": ModelInfo(
-        "40–90s", "exact", True, False,
-        "best quality; keeps the most of the original in edits"),
-    "gpt-image-2.5-flare": ModelInfo(
-        "25–45s", "exact", True, False, "the default"),
     "gpt-image-2": ModelInfo(
-        "20–40s", "aspect", True, False, "~1.57 MP; most lenient moderation"),
-    "gpt-image-2-vip": ModelInfo(
-        "30–75s", "exact", True, True, "most sizes rendered exactly; up to 4K"),
-    "gpt-image-1.5": ModelInfo(
-        "15–30s", "aspect", True, False, "~1.57 MP; up to 4 input images", images=4),
-    "gemini-nano-banana-2.1": ModelInfo(
-        "15–30s", "fixed", False, False),
+        "15–40s", "exact", True, False, "most lenient moderation"),
+    "gpt-image-2.5": ModelInfo(
+        "15–30s", "exact", True, False),
+    "gpt-image-2.5-flare": ModelInfo(
+        "15–30s", "exact", True, False, "the default"),
+    "gpt-image-2.5-sunburst": ModelInfo(
+        "20–50s", "exact", True, False,
+        "best quality; keeps the most of the original in edits"),
+    "gpt-image-2.6": ModelInfo(
+        "15–40s", "exact", True, False),
+    "gpt-image-2.6-flare": ModelInfo(
+        "15–30s", "exact", True, False),
+    "gpt-image-2.6-sunburst": ModelInfo(
+        "15–35s", "exact", True, False),
     "gemini-3-pro-image": ModelInfo(
-        "25–45s", "fixed", False, False, "also known as Nano Banana Pro"),
+        "15–35s", "aspect", True, False, "also known as Nano Banana Pro"),
+    "gemini-3-pro-image-preview": ModelInfo(
+        "15–35s", "aspect", True, False),
     "gemini-3.1-flash-image": ModelInfo(
-        "10–20s", "fixed", False, False, "fastest"),
-    "jimeng-4.5": ModelInfo(
-        "40–55s", "aspect", True, False,
-        '~4.15 MP; adds an "AI" watermark in a corner; up to 4 input images', images=4),
+        "15–30s", "aspect", True, False, "fastest"),
+    "gemini-3.1-flash-image-preview": ModelInfo(
+        "15–30s", "aspect", True, False),
+    "gemini-nano-banana-2.1": ModelInfo(
+        "20–45s", "aspect", True, False),
+    "gemini-nano-banana-3": ModelInfo(
+        "15–35s", "aspect", True, False),
 }
 
 # flare is the default: second only to sunburst on every leaderboard and about
@@ -135,20 +147,25 @@ SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg",
               ".webp": "image/webp", ".gif": "image/gif"}
 SIZE_PATTERN = re.compile(r"^(auto|[1-9]\d*x[1-9]\d*)\Z")  # \Z: "1024x1024\n" isn't a size
-MAX_ASPECT = 3.0
-# Measured size behavior varies by model:
-#   - gpt-image-2.5-*: renders the -s size exactly and rejects invalid sizes
-#     outright, or occasionally hangs until a CF 524 (and the retries waste
-#     minutes), so the rules below are enforced locally up front;
-#   - gpt-image-2: uses only the aspect ratio at a fixed ~1.57 MP total, and
-#     switches to another ratio beyond 3:1;
-#   - other models have their own rules (e.g. gemini is fixed at 1024x1024),
-#     so only the aspect ratio gets a warning.
-STRICT_SIZE_PREFIX = "gpt-image-2.5"
-SIZE_MULTIPLE = 16
-MAX_EDGE = 3840
-MIN_PIXELS = 1024 * 640
-MAX_PIXELS = 3840 * 2160
+# Measured size behavior on the relay (2026-12):
+#   - gpt-image-2*, including 2.5 and 2.6, render any -s size exactly: 16x16 to
+#     8192x8192 and 16384x1024 were rendered, 1000x1000 and 800x800 included;
+#   - gemini models ignore -s and use `aspect_ratio` (one of ASPECT_RATIOS) and
+#     `image_size` ("1K", "2K" or "4K"), see size_request.
+# So no size is refused before sending: sizes beyond the measured envelope are
+# only warned about. The bounds below also keep fit_size within what was tested.
+MAX_ASPECT = 16.0
+SIZE_MULTIPLE = 1
+MAX_EDGE = 16384
+MIN_PIXELS = 16 * 16            # measured smallest rendered (16x16)
+FIT_MIN_PIXELS = 1024 * 640     # fit_size enlarges small edits to at least this
+MAX_PIXELS = 8192 * 8192
+# Gemini's measured aspect ratios (output sides in 16-px steps) and the
+# requested pixel counts at which image_size switches 1K -> 2K -> 4K.
+ASPECT_RATIOS = ("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9")
+IMAGE_SIZE_1K_MAX = 1_500_000
+IMAGE_SIZE_2K_MAX = 8_000_000
+ASPECT_MATCH_TOLERANCE = 0.02  # beyond this the output's proportions won't match
 
 # Network retries: back off and retry automatically when the server drops the
 # connection, times out or rate-limits
@@ -423,18 +440,16 @@ def write_unique(directory: Path, stem: str, ext: str, data: bytes) -> Path:
 # ---------------------------------------------------------------------------
 # Size rules
 # ---------------------------------------------------------------------------
-def _size_problems(w: int, h: int) -> list[str]:
-    """Check a size against the measured rules of strict models; return the
-    rules it breaks (empty if valid)."""
+def _size_problems(w: int, h: int, min_pixels: int = MIN_PIXELS) -> list[str]:
+    """Check a size against the measured rules; return the rules it breaks
+    (empty if within the measured envelope)."""
     problems = []
-    if w % SIZE_MULTIPLE or h % SIZE_MULTIPLE:
-        problems.append(f"width and height must be multiples of {SIZE_MULTIPLE}")
     if max(w, h) > MAX_EDGE:
         problems.append(f"each side must be at most {MAX_EDGE}")
     if max(w, h) / min(w, h) > MAX_ASPECT:
         problems.append(f"aspect ratio must be at most {MAX_ASPECT:.0f}:1")
-    if not MIN_PIXELS <= w * h <= MAX_PIXELS:
-        problems.append(f"total pixels must be between {MIN_PIXELS:,} "
+    if not min_pixels <= w * h <= MAX_PIXELS:
+        problems.append(f"total pixels must be between {min_pixels:,} "
                         f"and {MAX_PIXELS:,}")
     return problems
 
@@ -448,50 +463,74 @@ def check_images(model: str, count: int) -> None:
                          f"(the image edited included), not {count}")
 
 
+def _aspect_value(ar: str) -> float:
+    a, b = ar.split(":")
+    return int(a) / int(b)
+
+
+def _closest_aspect(ratio: float) -> str:
+    return min(ASPECT_RATIOS, key=lambda ar: abs(math.log(ratio / _aspect_value(ar))))
+
+
+def size_request(model: str, size: str) -> dict[str, str]:
+    """Extra request fields for a model measured to take an aspect ratio and a
+    resolution preset instead of -s: ``aspect_ratio``, the one in
+    ASPECT_RATIOS closest to -s, and ``image_size`` ("1K", "2K" or "4K") by
+    its pixel count. Empty for exact-size models and for ``auto``."""
+    info = MODELS.get(model)
+    if not info or info.size != "aspect" or size == "auto":
+        return {}
+    w, h = map(int, size.split("x"))
+    image_size = ("1K" if w * h <= IMAGE_SIZE_1K_MAX else
+                  "2K" if w * h <= IMAGE_SIZE_2K_MAX else "4K")
+    return {"aspect_ratio": _closest_aspect(w / h), "image_size": image_size}
+
+
 def check_size(model: str, size: str) -> None:
-    """Check a size against the measured rules: raise ValueError for strict
-    models, only warn for the others."""
+    """Check a size against the measured rules: raise ValueError for a
+    malformed size, and warn for one outside what was measured (any size is
+    sent; gpt-image-2* render it exactly, gemini use the nearest aspect ratio
+    and a 1K/2K/4K image size, see size_request)."""
     if not SIZE_PATTERN.match(size):
         raise ValueError(f"Size must be WIDTHxHEIGHT (e.g. 1536x1024) or auto, got {size!r}")
     if size == "auto":
         return
     w, h = map(int, size.split("x"))
-    if not model.startswith(STRICT_SIZE_PREFIX):
-        ratio = max(w, h) / min(w, h)
-        if ratio > MAX_ASPECT:
-            log("warn", f"Aspect ratio {ratio:.1f}:1 exceeds {MAX_ASPECT:.0f}:1; "
-                        "in testing the server did not render at this ratio")
-        return
     if problems := _size_problems(w, h):
-        raise ValueError(
-            f"{model} does not support size {size}: {'; '.join(problems)}. "
-            "Common valid sizes: 1024x1024, 1536x1024, 1600x1200, 3840x2160 or auto")
+        log("warn", f"Size {size} is outside the measured range: {'; '.join(problems)}")
+        return
+    info = MODELS.get(model)
+    if info and info.size == "aspect":
+        ar = _closest_aspect(w / h)
+        if abs(math.log((w / h) / _aspect_value(ar))) > ASPECT_MATCH_TOLERANCE:
+            log("warn", f"{model} has no aspect ratio near {size}; using {ar}, "
+                        "so the result won't have the requested proportions")
 
 
 def fit_size(width: int, height: int) -> str:
-    """Turn any width and height into a ``WxH`` size that every model accepts.
+    """Turn any width and height into a ``WxH`` size within the measured
+    range.
 
     Keeps the aspect ratio and pixel count as close as possible. Used when
-    editing an existing image so the output has the original's proportions:
-    the result satisfies every rule of strict models (see ``check_size``),
-    and originals wider than 3:1 can only get 3:1.
+    editing an existing image so the output has the original's proportions;
+    originals wider than MAX_ASPECT:1 can only get MAX_ASPECT:1.
     """
     if width < 1 or height < 1:
         raise ValueError(f"Invalid width/height: {width}x{height}")
     ratio = min(max(width / height, 1 / MAX_ASPECT), MAX_ASPECT)
-    pixels = min(max(width * height, MIN_PIXELS), MAX_PIXELS)
+    pixels = min(max(width * height, FIT_MIN_PIXELS), MAX_PIXELS)
     h = math.sqrt(pixels / ratio)
     w = h * ratio
     shrink = min(1.0, MAX_EDGE / max(w, h))
     w0 = round(w * shrink / SIZE_MULTIPLE)
     h0 = round(h * shrink / SIZE_MULTIPLE)
-    # Rounding to multiples of 16 can cross a limit, so search nearby for the
-    # valid size closest in aspect ratio
+    # Rounding can cross a limit, so search nearby for the valid size closest
+    # in aspect ratio
     best = None
     for dw in range(-3, 4):
         for dh in range(-3, 4):
             cw, ch = (w0 + dw) * SIZE_MULTIPLE, (h0 + dh) * SIZE_MULTIPLE
-            if cw < 1 or ch < 1 or _size_problems(cw, ch):
+            if cw < 1 or ch < 1 or _size_problems(cw, ch, FIT_MIN_PIXELS):
                 continue
             score = (abs(math.log(cw / ch / ratio)), abs(cw * ch - pixels))
             if best is None or score < best[0]:
@@ -889,8 +928,9 @@ def create_image(
         raise ValueError("The API key contains spaces or control characters")  # never echoed
     headers = {"Authorization": f"Bearer {key}"}
     gen_url, edit_url = api_endpoints(base_url)
+    extra = size_request(model, size)
     if not images:
-        payload = {"model": model, "prompt": prompt, "n": 1, "size": size}
+        payload = {"model": model, "prompt": prompt, "n": 1, "size": size, **extra}
         return _post_images(gen_url, headers=headers, json=payload,
                             timeout=TIMEOUT_GENERATE)
 
@@ -899,7 +939,7 @@ def create_image(
              for k, data in enumerate(images, 1)]
     if mask is not None:
         files.append(("mask", ("mask.png", mask, "image/png")))
-    data = {"model": model, "prompt": prompt, "n": "1", "size": size}
+    data = {"model": model, "prompt": prompt, "n": "1", "size": size, **extra}
     return _post_images(edit_url, headers=headers, data=data, files=files,
                         timeout=TIMEOUT_EDIT)
 
@@ -914,7 +954,8 @@ def generate_image(
 ) -> list[str]:
     """Generate n images from a prompt alone (as n single-image requests)."""
     headers = {"Authorization": f"Bearer {load_api_key()}"}
-    payload = {"model": model, "prompt": prompt, "n": 1, "size": size}
+    payload = {"model": model, "prompt": prompt, "n": 1, "size": size,
+               **size_request(model, size)}
 
     _log_request("generate (generations)", model, size, n, prompt)
     return _request_parallel(
@@ -941,7 +982,8 @@ def edit_image(
     files = [("image[]", _image_part(img.stem, img.read_bytes(),
                                      label=f"Reference image {img}"))
              for img in image_paths]
-    data = {"model": model, "prompt": prompt, "n": "1", "size": size}
+    data = {"model": model, "prompt": prompt, "n": "1", "size": size,
+            **size_request(model, size)}
 
     _log_request("edit (edits)", model, size, n, prompt, refs=image_paths)
     return _request_parallel(
@@ -960,6 +1002,7 @@ _EPILOG = f"""examples:
   python promptbrush.py -i ./refs/ -n 2 -o out/ 'a new image based on these'
   python promptbrush.py -s 3840x2160 'a wide landscape'   # 4K
   python promptbrush.py -m gpt-image-2.5-sunburst '…'     # best quality, ~2.5x slower
+  python promptbrush.py -m gpt-image-2.6-flare '…'        # newest generation
 
 output: logs go to stderr; saved image paths go to stdout, one per line
 
@@ -1007,9 +1050,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-s", "--size", type=_image_size, default=DEFAULT_SIZE,
         help=f"WIDTHxHEIGHT or auto (default: {DEFAULT_SIZE}). Rendered exactly "
-             f"by gpt-image-2.5 models, which need multiples of {SIZE_MULTIPLE}, "
-             f"sides ≤{MAX_EDGE}, aspect ratio ≤{MAX_ASPECT:.0f}:1 and "
-             f"{MIN_PIXELS:,}–{MAX_PIXELS:,} pixels; gpt-image-2 uses only the aspect ratio",
+             f"by gpt-image-2* models, measured from 16x16 to 8192x8192 "
+             f"(sides ≤{MAX_EDGE}, aspect ratio ≤{MAX_ASPECT:.0f}:1); gemini models "
+             f"take the nearest of {', '.join(ASPECT_RATIOS)} with image_size 1K/2K/4K",
     )
     parser.add_argument(
         "-n", "--num", type=_image_count, default=DEFAULT_N,

@@ -62,21 +62,25 @@ Exit codes: `0` at least one image saved, `1` nothing saved or an invalid value 
 
 ## Models
 
-Measured in October 2026 on one OpenAI-compatible relay; what's available depends on your provider.
+Measured in December 2026 on one OpenAI-compatible relay; what's available depends on your provider.
 
 | Model | Time | Output size | Aligned in edits | Notes |
 | --- | --- | --- | --- | --- |
-| `gpt-image-2.5-sunburst` | 40–90s | Exact, ≤4K | Yes | Best quality |
-| `gpt-image-2.5-flare` | 25–45s | Exact, ≤4K | Yes | **Default** |
-| `gpt-image-2` | 20–40s | Aspect only, ~1.57 MP | Yes | Most lenient moderation |
-| `gpt-image-2-vip` | 30–75s | Exact for most sizes, ≤4K | Yes | Only model that respects `mask` |
-| `gpt-image-1.5` | 15–30s | Aspect only, ~1.57 MP | Yes | Up to 4 input images |
-| `gemini-nano-banana-2.1` | 15–30s | 1024×1024 | No | |
-| `gemini-3-pro-image` | 25–45s | 1024×1024 | No | Nano Banana Pro |
-| `gemini-3.1-flash-image` | 10–20s | 1024×1024 | No | Fastest |
-| `jimeng-4.5` | 40–55s | Aspect only, ~4.15 MP | Yes | Adds an "AI" watermark; up to 4 input images |
+| `gpt-image-2` | 15–40s | Exact, 16×16–8192×8192 | Yes | Most lenient moderation |
+| `gpt-image-2.5` | 15–30s | Exact, 16×16–8192×8192 | Yes | |
+| `gpt-image-2.5-flare` | 15–30s | Exact, 16×16–8192×8192 | Yes | **Default** |
+| `gpt-image-2.5-sunburst` | 20–50s | Exact, 16×16–8192×8192 | Yes | Best quality |
+| `gpt-image-2.6` | 15–40s | Exact, 16×16–8192×8192 | Yes | |
+| `gpt-image-2.6-flare` | 15–30s | Exact, 16×16–8192×8192 | Yes | |
+| `gpt-image-2.6-sunburst` | 15–35s | Exact, 16×16–8192×8192 | Yes | |
+| `gemini-3-pro-image` | 15–35s | Aspect ratio (10 ratios) + 1K/2K/4K | Yes | Nano Banana Pro |
+| `gemini-3-pro-image-preview` | 15–35s | Aspect ratio + 1K/2K/4K | Yes | |
+| `gemini-3.1-flash-image` | 15–30s | Aspect ratio + 1K/2K/4K | Yes | Fastest |
+| `gemini-3.1-flash-image-preview` | 15–30s | Aspect ratio + 1K/2K/4K | Yes | |
+| `gemini-nano-banana-2.1` | 20–45s | Aspect ratio + 1K/2K/4K | Yes | |
+| `gemini-nano-banana-3` | 15–35s | Aspect ratio + 1K/2K/4K | Yes | |
 
-"Aligned" means an edit keeps the original framing, so the result can be compared or pasted back pixel by pixel. `gpt-image-2.5-*` need width and height in multiples of 16, sides ≤ 3840, a ratio ≤ 3:1 and 655,360–8,294,400 pixels; promptbrush checks this locally. With 10 input images (the image edited, an annotated copy and 8 references, each named in the prompt by its position), the other models used the reference the prompt named; with more than 4, `gpt-image-1.5` and `jimeng-4.5` took the wrong one, so promptbrush refuses more for them (`check_images`). The table is also available as `promptbrush.MODELS` and at the end of `--help`.
+"Aligned" means an edit keeps the original framing, so the result can be compared or pasted back pixel by pixel. The `gpt-image-2*` models render the requested `-s` size exactly: measured from 16×16 to 8192×8192 and 16384×1024 (16:1), including sizes that aren't multiples of 16 (1000×1000, 800×800). promptbrush sends any size and only warns beyond that measured range; `fit_size` keeps edits within it. The Gemini models ignore `-s`, but take `aspect_ratio` (the nearest of 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; 21:9 is the widest) and `image_size` ("1K", "2K" or "4K", chosen by pixel count: up to 1.5 MP is 1K, up to 8 MP is 2K, above is 4K) — `size_request` maps `-s` to both; with the original's ratio their edits keep its framing. A 2K 3:2 output is 2528×1696 (measured; some `gemini-3.1-flash-image` calls return 1264×848). None of the listed models respects `mask`. With 10 input images (the image edited, an annotated copy and 8 references, each named in the prompt by its position), the `gpt-image-2*` and Gemini models used the reference the prompt named; promptbrush still refuses more input images for a model with `ModelInfo.images` below the count (`check_images`). On this relay `gpt-image-1`, `gpt-image-1.5`, `gemini-2.5-flash-image`, `gemini-2.5-flash-image-hd`, `gemini-2.5-flash-image-preview` and `gemini-3.1-flash-lite-image` kept answering 403, 402 or 500 across retries, so they aren't listed. The table is also available as `promptbrush.MODELS` and at the end of `--help`.
 
 ## Python library
 

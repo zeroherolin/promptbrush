@@ -550,59 +550,50 @@ class TestCheckSize(LogCaptureTestCase):
         with self.assertRaises(ValueError):
             pb.check_size(pb.DEFAULT_MODEL, "1024x1024\n")
 
-    STRICT = "gpt-image-2.5-flare"
-
-    def test_default_model_is_strict(self):
-        self.assertTrue(pb.DEFAULT_MODEL.startswith(pb.STRICT_SIZE_PREFIX))
+    def test_defaults_are_valid(self):
         pb.check_size(pb.DEFAULT_MODEL, pb.DEFAULT_SIZE)  # the defaults must be valid
-
-    def test_strict_accepts_measured_valid_sizes(self):
-        # All measured to work, including the boundary of every rule
-        for size in ("auto", "1024x1024", "1600x1200", "3840x2160",
-                     "2160x3840", "3840x1600", "2976x992", "1024x640",
-                     "816x816"):
-            with self.subTest(size=size):
-                pb.check_size(self.STRICT, size)
         self.assertEqual(self.logs, [])
 
-    def test_strict_rejects_measured_invalid_sizes(self):
-        # All measured to be rejected by the server, each with the rule it breaks
-        cases = {
-            "1000x1000": "multiples of 16",
-            "1600x1208": "multiples of 16",
-            "4000x1504": "each side must be at most 3840",
-            "2992x992": "aspect ratio must be at most 3:1",
-            "800x800": "total pixels",
-            "3840x3840": "total pixels",
-        }
-        for size, reason in cases.items():
-            with self.subTest(size=size), \
-                    self.assertRaisesRegex(ValueError, reason) as cm:
-                pb.check_size(self.STRICT, size)
-            self.assertIn(size, str(cm.exception))
+    def test_measured_sizes_are_sent_without_warning(self):
+        # Measured on the relay (2026-12): gpt-image-2* render every one exactly
+        for size in ("auto", "1024x1024", "1600x1200", "3840x2160",
+                     "2160x3840", "3840x1600", "2976x992", "1024x640",
+                     "816x816", "1000x1000", "800x800", "4000x1504",
+                     "2992x992", "4096x4096", "8192x8192", "16384x1024",
+                     "16x16"):
+            with self.subTest(size=size):
+                pb.check_size("gpt-image-2.5-flare", size)
+        self.assertEqual(self.logs, [])
 
-    def test_strict_lists_every_violation(self):
-        with self.assertRaises(ValueError) as cm:
-            pb.check_size("gpt-image-2.5-sunburst", "10000x1001")
-        msg = str(cm.exception)
-        for reason in ("multiples of 16", "each side must be at most",
-                       "aspect ratio must be at most", "total pixels"):
-            self.assertIn(reason, msg)
+    def test_sizes_beyond_the_measured_envelope_warn_but_are_sent(self):
+        cases = {
+            "20000x20000": ("each side must be at most", "total pixels"),
+            "20000x200": "aspect ratio must be at most",
+            "8x8": "total pixels",
+        }
+        for size, reasons in cases.items():
+            if isinstance(reasons, str):
+                reasons = (reasons,)
+            with self.subTest(size=size):
+                self.logs.clear()
+                pb.check_size("gpt-image-2.5-flare", size)
+                warn = self.logged("warn")[0]
+                self.assertIn("outside the measured range", warn)
+                for reason in reasons:
+                    self.assertIn(reason, warn)
 
     def test_malformed_sizes_raise_value_error_for_every_model(self):
-        for model in (self.STRICT, "gpt-image-2"):
+        for model in ("gpt-image-2.5-flare", "gpt-image-2", "gemini-3-pro-image"):
             for size in ("0x1024", "1024", "x", "1024x-5"):
                 with self.subTest(model=model, size=size), self.assertRaises(ValueError):
                     pb.check_size(model, size)
 
-    def test_lenient_models_only_warn(self):
-        for model in ("gpt-image-2", "gpt-image-2-vip", "gemini-3-pro-image"):
-            self.logs.clear()
-            with self.subTest(model=model):
-                pb.check_size(model, "1000x1000")
-                self.assertEqual(self.logs, [])
-                pb.check_size(model, "4000x1000")
-                self.assertIn("exceeds 3:1", self.logged("warn")[0])
+    def test_gemini_warns_when_no_supported_aspect_ratio_is_near(self):
+        self.logs.clear()
+        pb.check_size("gemini-3-pro-image", "1536x1024")
+        self.assertEqual(self.logs, [])
+        pb.check_size("gemini-3-pro-image", "3000x1000")  # 3:1
+        self.assertIn("no aspect ratio near", self.logged("warn")[0])
 
 
 class TestModels(unittest.TestCase):
@@ -610,23 +601,40 @@ class TestModels(unittest.TestCase):
         for name in (pb.DEFAULT_MODEL, pb.LENIENT_MODERATION_MODEL):
             self.assertIn(name, pb.MODELS)
 
+    def test_size_request_maps_gemini_to_aspect_ratio_and_image_size(self):
+        cases = {
+            ("gemini-3-pro-image", "1024x1024"): {"aspect_ratio": "1:1", "image_size": "1K"},
+            ("gemini-3-pro-image", "1536x1024"): {"aspect_ratio": "3:2", "image_size": "2K"},
+            ("gemini-3-pro-image", "1600x1200"): {"aspect_ratio": "4:3", "image_size": "2K"},
+            ("gemini-3-pro-image", "1024x1536"): {"aspect_ratio": "2:3", "image_size": "2K"},
+            ("gemini-3-pro-image", "3840x2160"): {"aspect_ratio": "16:9", "image_size": "4K"},
+            ("gemini-3-pro-image", "3168x1344"): {"aspect_ratio": "21:9", "image_size": "2K"},
+            ("gemini-3-pro-image", "2000x1000"): {"aspect_ratio": "16:9", "image_size": "2K"},
+            ("gemini-3-pro-image", "auto"): {},
+            ("gpt-image-2.5-flare", "1536x1024"): {},
+        }
+        for (model, size), want in cases.items():
+            with self.subTest(model=model, size=size):
+                self.assertEqual(pb.size_request(model, size), want)
+
     def test_fields_consistent(self):
         for name, info in pb.MODELS.items():
             with self.subTest(model=name):
                 self.assertIn(info.size, {"exact", "aspect", "fixed"})
-                # Models fixed at 1024x1024 reframe the shot, so they can't be aligned
+                # Models that ignore the size and return a square reframe the shot
                 if info.size == "fixed":
                     self.assertFalse(info.aligned)
                 if info.mask:
                     self.assertTrue(info.aligned)
 
     def test_input_images_are_limited_where_measured(self):
-        self.assertEqual(pb.MODELS["jimeng-4.5"].images, 4)
-        pb.check_images("jimeng-4.5", 4)
-        with self.assertRaisesRegex(ValueError, "at most 4 input images"):
-            pb.check_images("jimeng-4.5", 5)
         pb.check_images(pb.DEFAULT_MODEL, pb.MAX_IMAGES)
         pb.check_images("some-other-model", 50)  # not measured: not checked
+        fake = pb.ModelInfo("10s", "exact", True, False, images=4)
+        with mock.patch.dict(pb.MODELS, {"limited-model": fake}):
+            pb.check_images("limited-model", 4)
+            with self.assertRaisesRegex(ValueError, "at most 4 input images"):
+                pb.check_images("limited-model", 5)
 
     def test_listed_in_help(self):
         help_text = pb.build_parser().format_help()
@@ -637,7 +645,8 @@ class TestModels(unittest.TestCase):
 class TestFitSize(unittest.TestCase):
     def test_valid_sizes_kept(self):
         for size in ("1024x1024", "1536x1024", "1600x1200", "3840x2160",
-                     "2976x992", "816x816"):
+                     "2976x992", "816x816", "1000x1000", "8192x8192",
+                     "16384x1024"):
             with self.subTest(size=size):
                 self.assertEqual(pb.fit_size(*map(int, size.split("x"))), size)
 
@@ -650,9 +659,12 @@ class TestFitSize(unittest.TestCase):
                     target = min(max(w / h, 1 / pb.MAX_ASPECT), pb.MAX_ASPECT)
                     self.assertAlmostEqual(fw / fh / target, 1, delta=0.03)
 
-    def test_scales_into_pixel_range(self):
-        self.assertEqual(pb.fit_size(4032, 3024), "3312x2480")  # phone photo shrunk
-        self.assertEqual(pb.fit_size(512, 512), "816x816")      # small image enlarged
+    def test_scales_into_measured_range(self):
+        self.assertEqual(pb.fit_size(4032, 3024), "4032x3024")  # phone photo kept
+        self.assertEqual(pb.fit_size(512, 512), "810x810")      # small image enlarged
+        self.assertEqual(pb.fit_size(1, 1), "810x810")          # enlarged to the edit floor
+        self.assertEqual(pb.fit_size(16384, 16384), "8192x8192")  # shrunk to the tested max
+        self.assertEqual(pb.fit_size(20000, 1000), "16384x1024")  # 16:1, within the edge
 
     def test_invalid(self):
         with self.assertRaises(ValueError):
@@ -1157,6 +1169,23 @@ class TestCreateImage(LogCaptureTestCase):
                                       "n": 1, "size": "1024x1024"})
         self.assertEqual(kw["timeout"], pb.TIMEOUT_GENERATE)
 
+    def test_gemini_sends_aspect_ratio_and_image_size(self):
+        pb.create_image("a cat", model="gemini-3-pro-image", size="1536x1024",
+                        api_key="k1", base_url="https://p.example/v1")
+        kw = self.post.call_args.kwargs
+        self.assertEqual(kw["json"]["aspect_ratio"], "3:2")
+        self.assertEqual(kw["json"]["image_size"], "2K")
+        self.post.reset_mock()
+        pb.create_image("edit", images=[PNG], model="gemini-3-pro-image",
+                        size="1024x1536", api_key="k1", base_url="https://p.example/v1")
+        data = self.post.call_args.kwargs["data"]
+        self.assertEqual((data["aspect_ratio"], data["image_size"]), ("2:3", "2K"))
+
+    def test_exact_models_send_no_aspect_fields(self):
+        pb.create_image("a cat", model="gpt-image-2.5-flare", size="1536x1024",
+                        api_key="k1", base_url="https://p.example/v1")
+        self.assertNotIn("aspect_ratio", self.post.call_args.kwargs["json"])
+
     def test_edit_with_images_and_mask(self):
         pb.create_image("edit", images=[PNG, JPG], mask=PNG, api_key="k",
                         base_url="https://p.example/v1")
@@ -1177,7 +1206,7 @@ class TestCreateImage(LogCaptureTestCase):
             "mask only works in edit mode": dict(mask=PNG),
             "mask must be a PNG": dict(images=[PNG], mask=JPG),
             "Reference image 2": dict(images=[PNG, b"<html>"]),
-            "multiples of 16": dict(size="1000x1000"),
+            "WIDTHxHEIGHT": dict(size="big"),
         }
         for reason, kwargs in cases.items():
             kwargs = {"prompt": "x", "api_key": "k"} | kwargs
@@ -1185,6 +1214,14 @@ class TestCreateImage(LogCaptureTestCase):
                     self.assertRaisesRegex(ValueError, reason):
                 pb.create_image(kwargs.pop("prompt"), **kwargs)
         self.post.assert_not_called()
+
+    def test_any_valid_size_is_sent(self):
+        # 1000x1000 was once refused locally; the relay now renders any size
+        with mock.patch.object(pb, "_post_images",
+                               return_value=pb.Generation([PNG], None, 1.0)) as post:
+            pb.create_image("a cat", size="1000x1000", api_key="k",
+                            base_url="https://p.example/v1")
+        self.assertEqual(post.call_args.kwargs["json"]["size"], "1000x1000")
 
 
 class TestCreateImageErrors(LogCaptureTestCase):
@@ -1334,9 +1371,9 @@ class TestMain(LogCaptureTestCase):
                 with mock.patch.object(pb, "generate_image", **kwargs):
                     self.assertEqual(pb.main(["x"]), code)
 
-    def test_lenient_model_warns_on_extreme_aspect_but_still_sends(self):
-        cases = {"4000x1000": True, "1000x3500": True, "3000x1000": False,
-                 "1x1": False, "auto": False}
+    def test_a_size_outside_the_measured_range_warns_but_is_still_sent(self):
+        cases = {"20000x1000": True, "2000x100": True, "1000x1000": False,
+                 "8192x8192": False, "auto": False}
         for size, warns in cases.items():
             self.logs.clear()
             with self.subTest(size=size), \
@@ -1346,29 +1383,22 @@ class TestMain(LogCaptureTestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(gen.call_args.kwargs["size"], size)
                 self.assertEqual(
-                    any("exceeds 3:1" in m for m in self.logged("warn")), warns)
+                    any("outside the measured range" in m for m in self.logged("warn")), warns)
 
     def test_too_many_images_for_the_model_are_refused_before_any_request(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        fake = pb.ModelInfo("10s", "exact", True, False, images=4)
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(pb.MODELS, {"limited-model": fake}):
             paths = []
             for k in range(5):
                 path = Path(tmp) / f"{k}.png"
                 path.write_bytes(PNG)
                 paths += ["-i", str(path)]
             with mock.patch.object(pb, "edit_image") as edit:
-                code = pb.main(["-m", "gpt-image-1.5", *paths, "x"])
+                code = pb.main(["-m", "limited-model", *paths, "x"])
         self.assertEqual(code, 1)
         edit.assert_not_called()
         self.assertIn("at most 4 input images", self.logged("error")[0])
-
-    def test_strict_model_rejects_bad_size_before_any_request(self):
-        with mock.patch.object(pb, "generate_image") as gen, \
-                mock.patch.object(pb, "edit_image") as edit:
-            code = pb.main(["-s", "1000x1000", "x"])  # the default model is strict
-        self.assertEqual(code, 1)
-        gen.assert_not_called()
-        edit.assert_not_called()
-        self.assertIn("multiples of 16", self.logged("error")[0])
 
 
 # ---------------------------------------------------------------------------
