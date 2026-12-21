@@ -3,6 +3,8 @@ name: test
 on:
   push:
   pull_request:
+  # Run it by hand from the Actions tab to retry after a runner was unavailable
+  workflow_dispatch:
 
 permissions:
   contents: read
