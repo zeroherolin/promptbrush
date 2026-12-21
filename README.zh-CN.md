@@ -80,7 +80,13 @@ promptbrush '一只猫' > saved.txt    # stdout 每行一个已保存的路径
 | `gemini-nano-banana-2.1` | 20–45s | 宽高比 + 1K/2K/4K | 是 | |
 | `gemini-nano-banana-3` | 15–35s | 宽高比 + 1K/2K/4K | 是 | |
 
-“对齐”指编辑结果保持原图取景，可以逐像素对照或贴回原图。`gpt-image-2*` 会按 `-s` 精确出图：实测 16×16 到 8192×8192、以及 16384×1024（16:1）都能出图，不要求是 16 的倍数（1000×1000、800×800 均可）。超出该实测范围时 promptbrush 只给出警告，不会拒绝发送；`fit_size` 会把编辑尺寸限制在范围内。Gemini 系列忽略 `-s`，但接受 `aspect_ratio`（取最接近的 1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9，最宽 21:9）和 `image_size`（“1K”“2K”或“4K”，按像素数选择：150 万以内为 1K，800 万以内为 2K，再大为 4K）——`size_request` 会把 `-s` 映射成这两个参数；比例与原图一致时，它们的编辑结果也保持原图取景。实测 2K 3:2 输出为 2528×1696（个别 `gemini-3.1-flash-image` 调用返回 1264×848）。上表中没有模型遵守 `mask`。带 10 张输入图时（要修改的图、标注图和 8 张参考图，提示词里逐张说明位置），`gpt-image-2*` 和 Gemini 系列都用对了提示词指定的参考图；若某个模型的 `ModelInfo.images` 小于要发送的图片数，promptbrush 仍会拒绝（`check_images`）。在本中转服务上，`gpt-image-1`、`gpt-image-1.5`、`gemini-2.5-flash-image`、`gemini-2.5-flash-image-hd`、`gemini-2.5-flash-image-preview` 和 `gemini-3.1-flash-lite-image` 多次重试仍返回 403、402 或 500，因此未列入。这张表也以 `promptbrush.MODELS` 提供，并列在 `--help` 末尾。
+“对齐”指编辑结果保持原图取景，可以逐像素对照或贴回原图。
+
+**尺寸。** `gpt-image-2*` 会按 `-s` 精确出图：实测 16×16 到 8192×8192、以及 16384×1024（16:1）都能出图，不要求是 16 的倍数（1000×1000、800×800 均可）。超出该实测范围时 promptbrush 只给出警告，不会拒绝发送；`fit_size` 会把编辑尺寸限制在范围内。
+
+**Gemini 尺寸。** Gemini 系列忽略 `-s`，改用 `aspect_ratio` 和 `image_size`；`size_request` 会把 `-s` 映射成这两个参数。宽高比：1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9（最宽）。`image_size` 按像素数选择：150 万以内为 1K，800 万以内为 2K，再大为 4K。实测 2K 3:2 输出为 2528×1696（个别 `gemini-3.1-flash-image` 调用返回 1264×848）。比例与原图一致时，它们的编辑结果也保持原图取景。
+
+**其他。** 上表中没有模型遵守 `mask`。带 10 张输入图时（要修改的图、标注图和 8 张参考图，提示词里逐张说明位置），`gpt-image-2*` 和 Gemini 系列都用对了提示词指定的参考图；若某个模型的 `ModelInfo.images` 小于要发送的图片数，promptbrush 仍会拒绝（`check_images`）。在本中转服务上，`gpt-image-1`、`gpt-image-1.5`、`gemini-2.5-flash-image`、`gemini-2.5-flash-image-hd`、`gemini-2.5-flash-image-preview` 和 `gemini-3.1-flash-lite-image` 多次重试仍返回 403、402 或 500，因此未列入。这张表也以 `promptbrush.MODELS` 提供，并列在 `--help` 末尾。
 
 ## 作为 Python 库使用
 
